@@ -25,7 +25,7 @@ The pod may be in `CrashLoopBackOff` or `Error` state.
 
 ## Common eBPF Verifier Error Patterns
 
-### 1. Invalid Zero-Sized Read
+### Invalid Zero-Sized Read
 
 **Error Pattern:**
 
@@ -42,17 +42,8 @@ The verifier detected an attempt to read zero bytes from memory, which it consid
 - Length calculation results in zero
 - Bounds checking doesn't prove non-zero length to the verifier
 
-**Affected platforms:**
 
-* GKE (observed in beta.20)
-* Other platforms with kernel 5.x - 6.x
-
-**Resolution:**
-
-* Fixed in beta.21
-* Resolved by changing packet reading approach from `bpf_skb_load_bytes` to simple `ctx.load` loop
-
-**Example from production:**
+**Example:**
 
 ```
 979: (2d) if r1 > r4 goto pc+1 981
@@ -64,7 +55,7 @@ The verifier detected an attempt to read zero bytes from memory, which it consid
 R4 invalid zero-sized read: u64=[0,191]
 ```
 
-### 2. Invalid Map Access / Out of Range
+### Invalid Map Access / Out of Range
 
 **Error Pattern:**
 
@@ -82,17 +73,8 @@ The verifier cannot prove that a map access is within bounds. This occurs when:
 - The verifier's range tracking shows potential out-of-bounds access
 - Zero-size reads/writes to maps
 
-**Affected platforms:**
 
-* Debian 12 (observed in beta.20)
-* Other platforms with older kernel versions
-
-**Resolution:**
-
-* Fixed in beta.21
-* Resolved by simplifying bounds checking logic and using direct `ctx.load` instead of helper functions
-
-**Example from production:**
+**Example**
 
 ```
 2484: (bf) r4 = r1
@@ -106,7 +88,7 @@ The verifier cannot prove that a map access is within bounds. This occurs when:
 invalid access to map value, value_size=234 off=42 size=0
 ```
 
-### 3. Instruction Limit Exceeded
+### Instruction Limit Exceeded
 
 **Error Pattern:**
 
@@ -119,19 +101,14 @@ processed 1000001 insns (limit 1000000) max_states_per_insn 10 total_states 2500
 
 The eBPF program contains too many instructions. The kernel enforces a limit (typically 1 million instructions) to ensure programs terminate.
 
-**Affected platforms:**
-
-* Any platform with complex packet parsing
-* Older kernels with lower instruction limits
 
 **Resolution:**
 
 * Simplify eBPF program logic
 * Remove unnecessary loops or branches
 * Move complex parsing to userspace
-* Contact Mermin team if this occurs (should not happen in beta.21+)
 
-### 4. Unbounded Loop Detection
+### Unbounded Loop Detection
 
 **Error Pattern:**
 
@@ -145,16 +122,8 @@ processed XXXX insns (limit 1000000)
 
 The verifier detected a loop without a provable upper bound. eBPF requires all loops to have bounded iterations.
 
-**Affected platforms:**
 
-* All platforms (if it occurs)
-
-**Resolution:**
-
-* Fixed in beta.21+ by using bounded loops with explicit iteration counts
-* All loops now have maximum 192 iterations
-
-### 5. Stack Size Exceeded
+### Stack Size Exceeded
 
 **Error Pattern:**
 
@@ -163,158 +132,11 @@ combined stack size of N calls is XXXX. Too large
 max stack depth exceeded
 ```
 
-**What it means:**
-
-The eBPF program uses more than 512 bytes of stack space (the eBPF limit).
-
-**Affected platforms:**
-
-* All platforms (if it occurs)
-
 **Resolution:**
 
 * Use eBPF maps for large data structures instead of stack
 * Simplify function call chains
-* Contact Mermin team if this occurs
 
-### 6. BTF Not Supported
-
-**Error Pattern:**
-
-```
-BTF is not supported
-Error: failed to load BTF
-```
-
-**What it means:**
-
-The kernel doesn't support BPF Type Format (BTF), which is required for CO-RE (Compile Once, Run Everywhere) eBPF programs.
-
-**Affected platforms:**
-
-* Very old kernels (< 5.0)
-* Kernels compiled without BTF support
-
-**Resolution:**
-
-* Upgrade to a newer kernel (5.4+)
-* Ensure kernel is compiled with `CONFIG_DEBUG_INFO_BTF=y`
-* See [Deployment Issues - BTF Support](deployment-issues.md#btf-not-supported)
-
-## Diagnosis Steps
-
-### 1. Check Mermin Version
-
-```bash
-kubectl get pods -l app.kubernetes.io/name=mermin -o jsonpath='{.items[0].spec.containers[0].image}'
-```
-
-**Important:** Ensure you're running beta.21 or later. Many verifier issues were resolved in beta.21.
-
-### 2. Get Full Verifier Output
-
-```bash
-kubectl logs <mermin-pod> > verifier-error.log
-```
-
-The full verifier output includes:
-- Instruction trace showing register states
-- Stack depth information
-- Verification time
-- Total instructions processed
-
-### 3. Check Kernel Version
-
-```bash
-kubectl exec <mermin-pod> -- uname -r
-```
-
-Compare against verified platforms:
-
-| Platform | Kernel Version | Status |
-|----------|----------------|--------|
-| Debian 13 | 6.x+ | Verified ✓ |
-| Debian 12 | 6.1.x | Verified ✓ (beta.21+) |
-| GKE Standard | 5.15+ | Verified ✓ (beta.21+) |
-| GKE Autopilot | Managed | Verified ✓ (beta.21+) |
-| Kind | 5.x - 6.x | Verified ✓ |
-
-### 4. Check Pod Events
-
-```bash
-kubectl describe pod <mermin-pod>
-```
-
-Look for events indicating eBPF loading failures.
-
-## Solutions and Workarounds
-
-### Update to Latest Beta Version
-
-Most verifier errors are resolved in beta.21 and later:
-
-```bash
-helm upgrade mermin mermin/mermin \
-  --namespace elastiflow \
-  --set image.tag=v0.1.0-beta.22 \
-  --reuse-values
-```
-
-### Verify Kernel Compatibility
-
-Check that your kernel version meets minimum requirements:
-
-* Linux kernel 5.4 or later
-* BTF support enabled (`CONFIG_DEBUG_INFO_BTF=y`)
-* eBPF support enabled
-
-```bash
-# Check BTF support
-ls /sys/kernel/btf/vmlinux
-
-# Check eBPF support
-zgrep CONFIG_BPF /proc/config.gz
-```
-
-### Simplify Configuration
-
-If using custom interface patterns, try the defaults first:
-
-```hcl
-discovery "instrument" {
-  # Use defaults - leave empty or omit entirely
-  interfaces = []
-}
-```
-
-### Check for Kernel Updates
-
-Some cloud providers release kernel updates:
-
-```bash
-# GKE: Check available node versions
-gcloud container get-server-config --region=<region>
-
-# EKS: Check available AMI versions
-aws eks describe-addon-versions
-```
-
-## When to Report
-
-Report eBPF verifier errors to the Mermin team if:
-
-* You're running beta.21 or later
-* Error persists after following troubleshooting steps
-* You're on a verified platform but still seeing errors
-* Error message doesn't match patterns above
-
-**Include in your report:**
-
-* Full verifier output (from `kubectl logs`)
-* Kernel version (`uname -r`)
-* Platform details (GKE, EKS, bare metal, etc.)
-* Mermin version
-* Configuration (especially interface patterns)
 
 ## Technical Background
 
@@ -333,24 +155,7 @@ Older kernels may reject programs that newer kernels accept because:
 - Different handling of helper function return values
 - More conservative loop analysis
 
-### Mermin's Approach
-
-Mermin optimizes for compatibility by:
-
-* Using simple, bounded loops (max 192 iterations)
-* Direct packet reads via `ctx.load` instead of helper functions
-* Explicit bounds checking that satisfies even old verifiers
-* Minimal stack usage
-* Avoiding complex control flow
-
-**Historical context:**
-
-* **beta.20**: Used `bpf_skb_load_bytes` helper, caused verifier issues on GKE and Debian 12
-* **beta.21**: Switched to simple `ctx.load` loop, resolved most issues
-* **beta.22**: Further simplified byte reading logic
-
 ## Related Documentation
-
 * [Deployment Issues](deployment-issues.md) - General deployment troubleshooting
 * [No Flows](no-flows.md) - What to check if eBPF loads but no flows appear
 * [Platform Compatibility](../deployment/cloud-platforms.md) - Platform-specific requirements
